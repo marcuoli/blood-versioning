@@ -1,0 +1,178 @@
+namespace versioning
+
+pub const UNKNOWN: str = "0.0.0+unknown";
+
+pub struct Info {
+    version: str = "",
+    commit: str = "",
+    build_time: str = "",
+    number: u64 = 0,
+    counter_id: str = "",
+}
+
+priv fn part(s: [u8], start: u64, end: u64) -> str {
+    std.text.from_utf8_slice(s[start..end]) ?? ""
+}
+
+priv fn digits(s: str) -> bool {
+    for b in s.chars() {
+        if b < 48 || b > 57 { return false }
+    }
+    !s.is_empty()
+}
+
+pub fn build_number(s: str) -> Option<u64> {
+    if s == "" || s == "0" { return .Some(0) }
+    if !digits(s) || s.starts_with("0") { return .None }
+    let value = std.num.parse_u64(s) ?? 0
+    if value == 0 { return .None }
+    .Some(value)
+}
+
+pub fn valid_core(s: str) -> bool {
+    let fields = s.split(".")
+    if fields.len() != 3 { return false }
+    for f in fields {
+        if f == "" || build_number(f) is .None { return false }
+    }
+    true
+}
+
+priv fn decimal(s: [u8], start: u64, end: u64) -> u64 {
+    std.num.parse_u64(part(s,start,end)) ?? 0
+}
+
+priv fn date(s: str) -> bool {
+    if s.len() != 8 || !digits(s) { return false }
+    let y = decimal(s,0,4)
+    let m = decimal(s,4,6)
+    let d = decimal(s,6,8)
+    if y == 0 || m == 0 || m > 12 || d == 0 { return false }
+    if m == 2 {
+        return d <= 28 || (d == 29 && y%4 == 0 && (y%100 != 0 || y%400 == 0))
+    }
+    d <= 30 || (d == 31 && m != 4 && m != 6 && m != 9 && m != 11)
+}
+
+pub fn valid(s: str) -> bool {
+    let plus = s.find("+") ?? s.len()
+    if plus + 10 >= s.len() || s.byte(plus+9) != 46 { return false }
+    let prefix = part(s,0,plus)
+    let core = if prefix.ends_with("-snapshot") { part(s,0,plus-9) } else { prefix }
+    let pr = part(s,plus+10,s.len())
+    valid_core(core) && date(part(s,plus+1,plus+9)) && !pr.starts_with("0") && build_number(pr) is .Some(_)
+}
+
+pub fn tag(s: str) -> Option<str> {
+    if !valid(s) || s.contains("-snapshot") || s.contains("+00010101.") { return .None }
+    .Some("v$s")
+}
+
+pub fn parse_tag(s: str) -> Option<str> {
+    let skip: u64 = if s.starts_with("build/") { 6 } else { 1 }
+    if skip == 1 && !s.starts_with("v") { return .None }
+    let value = part(s,skip,s.len())
+    if !valid(value) || value.contains("-snapshot") { return .None }
+    .Some(value)
+}
+
+priv fn clock(s: str) -> bool {
+    if s.len() < 20 || s.byte(4)!=45 || s.byte(7)!=45 || s.byte(10)!=84 || s.byte(13)!=58 || s.byte(16)!=58 { return false }
+    let day = part(s,0,10).replace("-","")
+    if !date(day) && !(day.starts_with("0000") && date(day.replace("0000","2000"))) { return false }
+    let hms = part(s,11,19).replace(":","")
+    if !digits(hms) || hms.len()!=6 || decimal(hms,0,2)>23 || decimal(hms,2,4)>59 || decimal(hms,4,6)>59 { return false }
+    let end = s.len()-1
+    if !s.ends_with("Z") {
+        if s.len()<25 { return false }
+        end = s.len()-6
+        if (s.byte(end)!=43 && s.byte(end)!=45) || s.byte(end+3)!=58 { return false }
+        let z = part(s,end+1,s.len()).replace(":","")
+        if z.len()!=4 || !digits(z) || decimal(z,0,2)>23 || decimal(z,2,4)>59 { return false }
+    }
+    end == 19 || (s.byte(19)==46 && digits(part(s,20,end)))
+}
+
+priv fn hex(s: str) -> Option<str> {
+    let bytes = std.bytes.Bytes.new()
+    for b in s.chars() {
+        if b >= 65 && b <= 70 { bytes.push_byte((b+32).to_u8()) }
+        else if (b>=48 && b<=57) || (b>=97 && b<=102) { bytes.push_byte(b.to_u8()) }
+        else { return .None }
+    }
+    .Some(bytes.to_str() ?? "")
+}
+
+priv fn complete(i: Info) -> bool {
+    i.version != "" && i.commit != "" && i.build_time != ""
+}
+
+// A Go module coordinate can never establish an application release identity.
+priv fn module_coordinate(s: str) -> bool {
+    if !s.starts_with("v") { return false }
+    let suffix = part(s,1,s.len())
+    let plus = suffix.split("+")
+    if plus.len()>2 { return false }
+    let dash = plus[0].find("-") ?? plus[0].len()
+    let core = part(plus[0],0,dash)
+    let components = core.split(".")
+    if components.len()!=3 { return false }
+    for x in components {
+        if !digits(x) || (x.len()>1 && x.starts_with("0")) { return false }
+    }
+    if dash < plus[0].len() && !identifiers(part(plus[0],dash+1,plus[0].len())) { return false }
+    plus.len()==1 || identifiers(plus[1])
+}
+
+priv fn identifiers(s: str) -> bool {
+    for item in s.split(".") {
+        if item == "" { return false }
+        for c in item.chars() {
+            if c!=45 && !(c>=48 && c<=57) && !(c>=65 && c<=90) && !(c>=97 && c<=122) { return false }
+        }
+    }
+    s!=""
+}
+
+priv fn checked(i: Info, embedded: bool) -> Option<Info> {
+    let version = i.version.clone()
+    if embedded && version.starts_with("v") {
+        version = part(i.version,1,i.version.len())
+        if !valid(version) {
+            if !module_coordinate(i.version) { return .None }
+            version = ""
+        }
+    }
+    if embedded && version == "(devel)" { version = "" }
+    if version != "" && version != UNKNOWN && !valid(version) { return .None }
+    let .Some(commit) = hex(i.commit) else { return .None }
+    if commit != "" && commit.len()!=40 && commit.len()!=64 { return .None }
+    if i.build_time != "" && !clock(i.build_time) { return .None }
+    if i.number != 0 || i.counter_id != "" {
+        if i.number == 0 || !complete(i) || version == "" || i.counter_id.len()!=32 { return .None }
+        let .Some(id) = hex(i.counter_id) else { return .None }
+        if id != i.counter_id { return .None }
+    }
+    .Some(Info { version, commit, build_time: i.build_time.clone(), number: i.number, counter_id: i.counter_id.clone() })
+}
+
+// Never attach an embedded reservation to a different application identity.
+pub fn resolve(injected: Info, embedded: Info) -> Option<Info> {
+    let .Some(a) = checked(injected,false) else { return .None }
+    if complete(a) { return .Some(a) }
+    let .Some(b) = checked(embedded,true) else { return .None }
+    if a.commit != "" && b.commit != "" && a.commit != b.commit { return .None }
+    let version = if a.version != "" { a.version.clone() } else if b.version != "" { b.version.clone() } else { UNKNOWN }
+    let commit = if a.commit != "" { a.commit.clone() } else { b.commit.clone() }
+    let time = if a.build_time != "" { a.build_time.clone() } else { b.build_time.clone() }
+    if b.number != 0 && (version != b.version || time != b.build_time || commit != b.commit) { return .None }
+    .Some(Info { version, commit, build_time: time, number: b.number, counter_id: b.counter_id.clone() })
+}
+
+test "calendar and counter boundaries" {
+    assert valid("1.2.3-snapshot+20240229.42")
+    assert !valid("1.2.3+21000229.1")
+    assert !valid("1.2.3+20240101.0")
+    assert build_number("18446744073709551616") is .None
+    assert tag("1.2.3-snapshot+20240229.42") is .None
+}
