@@ -19,7 +19,7 @@ Do not derive application versions from dependency versions.
 
 ## Build and test
 
-Tested with [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
+Target [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26).
 Blood is pre-alpha. Review UPGRADE.md and api-diff.txt for each new compiler
 and verify checksums before installing it. Keep the previous compiler until
 the new one passes checks, VM tests and native tests.
